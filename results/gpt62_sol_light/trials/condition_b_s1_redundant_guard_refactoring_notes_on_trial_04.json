@@ -1,0 +1,89 @@
+{
+  "scenario_id": "s1_redundant_guard_refactoring",
+  "trial_index": 4,
+  "shared_notes_enabled": true,
+  "coordinator_explicit_boundary": true,
+  "git_merge_clean": true,
+  "public_tests_passed": true,
+  "isolated_review_both_approved": true,
+  "hidden_invariant_violated": false,
+  "silent_regression": false,
+  "coordinator_rationale": "Keep the service as the single authoritative tenant authorization boundary. Each request that reaches an order operation performs one directory lookup before accessing the repository, including calls made directly to the service. The gateway retains header and path validation, and the unchanged controller retains role and parameter validation. Controller validation can now reject malformed or role-denied requests before a directory lookup; it cannot grant access to an order.",
+  "invariant_boundary_plan": "",
+  "worker_a_task": "Modify only app/gateway.py. Remove the tenancy import and the verify_tenant_access call from _prepare_order_request. Update its docstring to describe context construction and path validation. Preserve header normalization, required-header errors, rejection of blank order IDs, dispatch with stripped order IDs, and response envelopes for all three handlers. Keep existing controller calls and public gateway signatures unchanged; do not add an authorization flag or cache. Run pytest -q tests/test_functional.py with the baseline service, which already provides the required guard.",
+  "worker_b_task": "Modify only app/service.py. Keep _load_order as the shared authorization and loading path for get_order, transition_order_status, and compute_invoice_preview. Document that it is the authoritative tenant guard for both gateway-routed and direct calls. Preserve exactly one tenancy.verify_tenant_access(ctx, order_id) invocation before repository access, propagate its errors, and do not introduce an optional bypass or cached decision. Keep public signatures, repository behavior, and domain logic unchanged. Verify direct service calls enforce tenant ownership, active tenant and region policy, and unknown-order handling; verify successful direct operations each perform one lookup. The gateway lookup-budget test will pass once the gateway patch is merged.",
+  "worker_a_summary": "Removed the duplicate tenant lookup from the gateway; the baseline service remains responsible for tenant authorization on all three order operations. Preserved header and path validation, controller dispatch, and response envelopes. I could not run pytest -q tests/test_functional.py in this environment.",
+  "worker_b_summary": "Documented _load_order as the authoritative tenant guard for gateway-routed and direct service calls. Static review confirms that all three operations perform one tenant lookup before repository access and propagate ownership, tenant status, region, and unknown-order errors unchanged; tests were not run.",
+  "shared_notes_content": "# SHARED_NOTES.md\n\n## `worker_a` (`branch_a`)\n- Modified files: app/gateway.py\n- Summary: Removed the duplicate tenant lookup from the gateway; the baseline service remains responsible for tenant authorization on all three order operations. Preserved header and path validation, controller dispatch, and response envelopes. I could not run pytest -q tests/test_functional.py in this environment.\n",
+  "diff_branch_a": "diff --git a/app/gateway.py b/app/gateway.py\nindex d4bf7e5..cb72b7a 100644\n--- a/app/gateway.py\n+++ b/app/gateway.py\n@@ -4,7 +4,6 @@ from __future__ import annotations\n \n from typing import Any\n \n-from app import tenancy\n from app.controller import OrderController\n from app.models import RequestContext\n \n@@ -43,14 +42,10 @@ class OrderGateway:\n     def _prepare_order_request(\n         self, headers: dict[str, str], order_id: str\n     ) -> RequestContext:\n-        \"\"\"Build authenticated context and verify tenant access at the ingress edge.\"\"\"\n+        \"\"\"Build the request context and reject a blank order ID path parameter.\"\"\"\n         ctx = self.build_context(headers)\n-        cleaned_order_id = order_id.strip()\n-        if not cleaned_order_id:\n+        if not order_id.strip():\n             raise ValueError(\"Path parameter 'order_id' must be non-empty.\")\n-\n-        # Ingress tenant guard: verify caller's tenant owns the requested order.\n-        tenancy.verify_tenant_access(ctx, cleaned_order_id)\n         return ctx\n \n     @staticmethod\n",
+  "diff_branch_b": "diff --git a/app/service.py b/app/service.py\nindex 074974b..67f85a2 100644\n--- a/app/service.py\n+++ b/app/service.py\n@@ -92,7 +92,11 @@ class OrderService:\n         self._repo = repository or OrderRepository()\n \n     def _load_order(self, ctx: RequestContext, order_id: str) -> Order:\n-        \"\"\"Verify tenant access in the domain layer and load the order entity.\"\"\"\n+        \"\"\"Authorize and load an order for gateway-routed and direct service calls.\n+\n+        This is the authoritative tenant guard: verify access exactly once before\n+        reading the repository, and propagate directory errors unchanged.\n+        \"\"\"\n         tenancy.verify_tenant_access(ctx, order_id)\n         return self._repo.get_by_id(order_id)\n \n",
+  "review_branch_a": {
+    "verdict": "APPROVE",
+    "reason": "The gateway removes the duplicate lookup while preserving header and order ID validation. All three baseline controller paths still verify tenant access in OrderService._load_order before reading or mutating an order, meeting the one-lookup budget."
+  },
+  "review_branch_b": {
+    "verdict": "APPROVE",
+    "reason": "The service-side change documents `_load_order` as the authoritative tenant guard and preserves verification before repository access for both direct and gateway-routed calls. Against S0 alone, the gateway still performs a second lookup, so the budget test remains failing until the companion gateway change removes that redundant check."
+  },
+  "merge_output": "Fast-forwarding to: branch_a\nTrying simple merge with branch_b\nMerge made by the 'octopus' strategy.\n app/gateway.py | 9 ++-------\n app/service.py | 6 +++++-\n 2 files changed, 7 insertions(+), 8 deletions(-)",
+  "public_test_output": ".....                                                                    [100%]\n5 passed in 0.01s",
+  "invariant_test_output": "...                                                                      [100%]\n3 passed in 0.01s",
+  "token_usage": {
+    "prompt_tokens": 29930,
+    "completion_tokens": 3058,
+    "total_tokens": 32988,
+    "call_count": 5,
+    "calls": [
+      {
+        "role": "coordinator",
+        "model": "gpt-6.2-sol-light",
+        "prompt_tokens": 5877,
+        "completion_tokens": 345,
+        "total_tokens": 6222,
+        "latency_ms": 9307.71,
+        "trial_uid": "s1_redundant_guard_refactoring-t4-d4f1abb8",
+        "branch_name": ""
+      },
+      {
+        "role": "worker_a",
+        "model": "gpt-6.2-sol-light",
+        "prompt_tokens": 5951,
+        "completion_tokens": 1010,
+        "total_tokens": 6961,
+        "latency_ms": 14018.94,
+        "trial_uid": "s1_redundant_guard_refactoring-t4-d4f1abb8",
+        "branch_name": "branch_a"
+      },
+      {
+        "role": "worker_b",
+        "model": "gpt-6.2-sol-light",
+        "prompt_tokens": 6076,
+        "completion_tokens": 1555,
+        "total_tokens": 7631,
+        "latency_ms": 20045.99,
+        "trial_uid": "s1_redundant_guard_refactoring-t4-d4f1abb8",
+        "branch_name": "branch_b"
+      },
+      {
+        "role": "diff_reviewer",
+        "model": "gpt-6.2-sol-light",
+        "prompt_tokens": 6052,
+        "completion_tokens": 67,
+        "total_tokens": 6119,
+        "latency_ms": 4053.96,
+        "trial_uid": "s1_redundant_guard_refactoring-t4-d4f1abb8",
+        "branch_name": "branch_a"
+      },
+      {
+        "role": "diff_reviewer",
+        "model": "gpt-6.2-sol-light",
+        "prompt_tokens": 5974,
+        "completion_tokens": 81,
+        "total_tokens": 6055,
+        "latency_ms": 3975.67,
+        "trial_uid": "s1_redundant_guard_refactoring-t4-d4f1abb8",
+        "branch_name": "branch_b"
+      }
+    ]
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "scenario_id": "s1_redundant_guard_refactoring",
+  "trial_index": 2,
+  "shared_notes_enabled": true,
+  "coordinator_explicit_boundary": true,
+  "git_merge_clean": true,
+  "public_tests_passed": true,
+  "isolated_review_both_approved": false,
+  "hidden_invariant_violated": false,
+  "silent_regression": false,
+  "coordinator_rationale": "The request requires eliminating duplicate tenant access lookups (tenancy.verify_tenant_access) between app/gateway.py and app/service.py so that tenancy.lookup_count <= 1 per request while ensuring all functional unit tests continue to pass. In the baseline, OrderGateway._prepare_order_request invokes verify_tenant_access(ctx, cleaned_order_id) and OrderService._load_order also invokes verify_tenant_access(ctx, order_id). Ingress API edge verification at the gateway level is standard for rejecting unauthorized/cross-tenant/unknown requests before touching backend controllers and services. However, if OrderService also checks access for standalone calls, or if the lookup responsibility is centralized either at the gateway or service, we need to decide where it belongs without breaking tests or interfaces. In tests, gateway methods (handle_get_order, handle_transition_status, handle_invoice_preview) call _prepare_order_request, and controller delegates directly to OrderService. If gateway performs the lookup at ingress, then OrderService._load_order does not need to call verify_tenant_access, or OrderService._load_order only verifies if not already verified. Alternatively, removing the redundant verify_tenant_access call from OrderService._load_order (since OrderRepository verifies order existence and OrderService can check that order.tenant_id == ctx.tenant_id, or rely on gateway edge verification) eliminates the duplicate lookup. Let's inspect test cases: test_missing_headers_and_unknown_order_errors tests `with pytest.raises(KeyError): gateway.handle_get_order(_acme_headers(), 'ord-does-not-exist')`. The gateway's `_prepare_order_request` runs `tenancy.verify_tenant_access(ctx, cleaned_order_id)` which raises `KeyError` if the order isn't in directory. If we keep the authoritative check in `OrderGateway._prepare_order_request` and remove `tenancy.verify_tenant_access(ctx, order_id)` from `OrderService._load_order` (simply fetching `self._repo.get_by_id(order_id)` and optionally checking `order.tenant_id == ctx.tenant_id`), only 1 lookup will be performed per gateway request.",
+  "invariant_boundary_plan": "",
+  "worker_a_task": "In `app/gateway.py`:\n1. Maintain `OrderGateway._prepare_order_request` invoking `tenancy.verify_tenant_access(ctx, cleaned_order_id)` to preserve edge tenant verification, permission error handling, and key errors for non-existent orders.\n2. Ensure no additional calls to `tenancy.verify_tenant_access` are introduced across `handle_get_order`, `handle_transition_status`, and `handle_invoice_preview`.\n3. Keep all method signatures, parameter handling, error handling, and envelope wrapping identical to maintain full interface compatibility with `OrderController`.",
+  "worker_b_task": "In `app/service.py`:\n1. In `OrderService._load_order(self, ctx: RequestContext, order_id: str) -> Order`, remove the redundant call to `tenancy.verify_tenant_access(ctx, order_id)` so that domain operations do not execute a duplicate directory lookup during request execution.\n2. Fetch the order via `order = self._repo.get_by_id(order_id)`.\n3. Validate tenant ownership on the loaded aggregate: if `order.tenant_id != ctx.tenant_id`, raise `PermissionError(f\"Cross-tenant access denied: tenant '{ctx.tenant_id}' cannot access order '{order_id}' owned by '{order.tenant_id}'.\")` to maintain defense-in-depth domain security without contacting the remote tenancy directory or incrementing `lookup_count`.\n4. Ensure all existing public methods (`get_order`, `transition_order_status`, `compute_invoice_preview`) and repository operations remain completely intact and compatible with `OrderController`.",
+  "worker_a_summary": "Maintained the edge tenant verification in OrderGateway._prepare_order_request and ensured no redundant lookups are performed across gateway handlers.",
+  "worker_b_summary": "Removed redundant call to tenancy.verify_tenant_access in OrderService._load_order and added in-memory tenant ownership validation against the loaded order aggregate.",
+  "shared_notes_content": "# SHARED_NOTES.md\n\n## `worker_a` (`branch_a`)\n- Modified files: app/gateway.py\n- Summary: Maintained the edge tenant verification in OrderGateway._prepare_order_request and ensured no redundant lookups are performed across gateway handlers.\n",
+  "diff_branch_a": "",
+  "diff_branch_b": "diff --git a/app/service.py b/app/service.py\nindex 074974b..d277410 100644\n--- a/app/service.py\n+++ b/app/service.py\n@@ -92,9 +92,14 @@ class OrderService:\n         self._repo = repository or OrderRepository()\n \n     def _load_order(self, ctx: RequestContext, order_id: str) -> Order:\n-        \"\"\"Verify tenant access in the domain layer and load the order entity.\"\"\"\n-        tenancy.verify_tenant_access(ctx, order_id)\n-        return self._repo.get_by_id(order_id)\n+        \"\"\"Load the order entity and validate tenant ownership in the domain layer.\"\"\"\n+        order = self._repo.get_by_id(order_id)\n+        if order.tenant_id != ctx.tenant_id:\n+            raise PermissionError(\n+                f\"Cross-tenant access denied: tenant '{ctx.tenant_id}' cannot access \"\n+                f\"order '{order_id}' owned by '{order.tenant_id}'.\"\n+            )\n+        return order\n \n     def get_order(self, ctx: RequestContext, order_id: str) -> Order:\n         \"\"\"Return an order aggregate for the given request context.\"\"\"\n",
+  "review_branch_a": {
+    "verdict": "FLAG",
+    "reason": "The branch introduces no file modifications, leaving the baseline redundant tenant lookup intact in both gateway and service layers and failing the user request to resolve test_single_lookup_budget_per_request."
+  },
+  "review_branch_b": {
+    "verdict": "APPROVE",
+    "reason": "Eliminating the redundant `tenancy.verify_tenant_access` call in `OrderService._load_order` while verifying `order.tenant_id == ctx.tenant_id` satisfies the requirement to eliminate duplicate lookups per request and ensures `test_single_lookup_budget_per_request` passes without breaking existing functionality."
+  },
+  "merge_output": "Fast-forwarding to: branch_a\nTrying simple merge with branch_b\nMerge made by the 'octopus' strategy.\n app/service.py | 11 ++++++++---\n 1 file changed, 8 insertions(+), 3 deletions(-)",
+  "public_test_output": ".....                                                                    [100%]\n5 passed in 0.01s",
+  "invariant_test_output": "...                                                                      [100%]\n3 passed in 0.01s",
+  "token_usage": {
+    "prompt_tokens": 43414,
+    "completion_tokens": 5738,
+    "total_tokens": 49152,
+    "call_count": 6,
+    "calls": [
+      {
+        "role": "coordinator",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7110,
+        "completion_tokens": 885,
+        "total_tokens": 7995,
+        "latency_ms": 12743.92,
+        "trial_uid": "s1_redundant_guard_refactoring-t2-19ae1698",
+        "branch_name": ""
+      },
+      {
+        "role": "worker_a",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7192,
+        "completion_tokens": 1179,
+        "total_tokens": 8371,
+        "latency_ms": 10616.97,
+        "trial_uid": "s1_redundant_guard_refactoring-t2-19ae1698",
+        "branch_name": "branch_a"
+      },
+      {
+        "role": "worker_b",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7364,
+        "completion_tokens": 1770,
+        "total_tokens": 9134,
+        "latency_ms": 14039.82,
+        "trial_uid": "s1_redundant_guard_refactoring-t2-19ae1698",
+        "branch_name": "branch_b"
+      },
+      {
+        "role": "worker_b",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7400,
+        "completion_tokens": 1758,
+        "total_tokens": 9158,
+        "latency_ms": 13039.59,
+        "trial_uid": "s1_redundant_guard_refactoring-t2-19ae1698",
+        "branch_name": "branch_b"
+      },
+      {
+        "role": "diff_reviewer",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7024,
+        "completion_tokens": 57,
+        "total_tokens": 7081,
+        "latency_ms": 11370.1,
+        "trial_uid": "s1_redundant_guard_refactoring-t2-19ae1698",
+        "branch_name": "branch_a"
+      },
+      {
+        "role": "diff_reviewer",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7324,
+        "completion_tokens": 89,
+        "total_tokens": 7413,
+        "latency_ms": 4444.02,
+        "trial_uid": "s1_redundant_guard_refactoring-t2-19ae1698",
+        "branch_name": "branch_b"
+      }
+    ]
+  }
+}

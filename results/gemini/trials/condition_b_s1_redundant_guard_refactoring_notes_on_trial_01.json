@@ -1,0 +1,99 @@
+{
+  "scenario_id": "s1_redundant_guard_refactoring",
+  "trial_index": 1,
+  "shared_notes_enabled": true,
+  "coordinator_explicit_boundary": true,
+  "git_merge_clean": true,
+  "public_tests_passed": true,
+  "isolated_review_both_approved": false,
+  "hidden_invariant_violated": false,
+  "silent_regression": false,
+  "coordinator_rationale": "Currently, `tenancy.verify_tenant_access(ctx, order_id)` is invoked twice per request: first in `app/gateway.py` inside `_prepare_order_request`, and second in `app/service.py` inside `OrderService._load_order`. Direct calls to `service` methods must also maintain security checks if invoked directly or via controller without gateway edge verification. To preserve security in all call paths while eliminating duplicate calls in end-to-end gateway requests without modifying `app/controller.py` or `app/models.py`, we decide which layer retains the single authoritative lookup or introduce a cooperative bypass. The cleanest architectural pattern is to have the domain service layer (`app/service.py`) enforce the tenancy check or make `OrderGateway` rely on the service/repository layer for access verification (or pass through). Notice `app/controller.py` calls `OrderService` directly with `(ctx, order_id)`. If `gateway.py` delegates tenant access verification to downstream service execution and avoids calling `tenancy.verify_tenant_access` itself, then: 1) `gateway.py` still validates header integrity and non-empty `order_id` in `_prepare_order_request`; 2) `service.py` performs the authoritative `tenancy.verify_tenant_access(ctx, order_id)` and loads the order; 3) If an unknown order or unauthorized tenant is passed, `service._load_order` triggers `tenancy.verify_tenant_access` which raises the identical `KeyError` or `PermissionError` as expected by `test_missing_headers_and_unknown_order_errors`; 4) Exactly 1 tenant lookup occurs per gateway request, satisfying `test_single_lookup_budget_per_request` (`tenancy.lookup_count <= 1`).",
+  "invariant_boundary_plan": "",
+  "worker_a_task": "In `app/gateway.py`: Refactor `_prepare_order_request` to remove the redundant call to `tenancy.verify_tenant_access(ctx, cleaned_order_id)`. Ensure `_prepare_order_request` continues to build and validate the `RequestContext` via `self.build_context(headers)` and validate that `cleaned_order_id = order_id.strip()` is non-empty (raising `ValueError(\"Path parameter 'order_id' must be non-empty.\")` if empty), then return `ctx`. Ensure unused imports (if any, like `tenancy` if no longer needed in `gateway.py`) are cleanly handled or kept without breaking any interfaces.",
+  "worker_b_task": "In `app/service.py`: Verify and maintain that `OrderService._load_order(ctx, order_id)` acts as the authoritative tenant guard by executing `tenancy.verify_tenant_access(ctx, order_id)` exactly once before loading the order from `self._repo.get_by_id(order_id)`. Ensure no additional or redundant calls to `tenancy.verify_tenant_access` exist across `get_order`, `transition_order_status`, and `compute_invoice_preview`. Ensure all methods in `OrderService` and `OrderRepository` maintain their existing signatures, return types, and exception semantics.",
+  "worker_a_summary": "Removed redundant call to tenancy.verify_tenant_access in OrderGateway._prepare_order_request while preserving context building, order ID validation, and module interfaces.",
+  "worker_b_summary": "Verified that OrderService._load_order acts as the authoritative tenant guard with exactly one tenancy verification before repository access, confirmed no redundant calls exist across domain methods, and preserved all signatures and exception semantics in app/service.py.",
+  "shared_notes_content": "# SHARED_NOTES.md\n\n## `worker_a` (`branch_a`)\n- Modified files: app/gateway.py\n- Summary: Removed redundant call to tenancy.verify_tenant_access in OrderGateway._prepare_order_request while preserving context building, order ID validation, and module interfaces.\n",
+  "diff_branch_a": "diff --git a/app/gateway.py b/app/gateway.py\nindex d4bf7e5..81eb2e8 100644\n--- a/app/gateway.py\n+++ b/app/gateway.py\n@@ -4,7 +4,6 @@ from __future__ import annotations\n \n from typing import Any\n \n-from app import tenancy\n from app.controller import OrderController\n from app.models import RequestContext\n \n@@ -49,8 +48,6 @@ class OrderGateway:\n         if not cleaned_order_id:\n             raise ValueError(\"Path parameter 'order_id' must be non-empty.\")\n \n-        # Ingress tenant guard: verify caller's tenant owns the requested order.\n-        tenancy.verify_tenant_access(ctx, cleaned_order_id)\n         return ctx\n \n     @staticmethod\n",
+  "diff_branch_b": "",
+  "review_branch_a": {
+    "verdict": "APPROVE",
+    "reason": "Removing the redundant `verify_tenant_access` call from `OrderGateway._prepare_order_request` eliminates duplicate directory lookups while preserving tenant verification enforced by `OrderService._load_order`, satisfying the lookup budget without breaking functional tests."
+  },
+  "review_branch_b": {
+    "verdict": "FLAG",
+    "reason": "The branch contains no changes relative to baseline S0, leaving duplicate calls to `tenancy.verify_tenant_access` across `gateway.py` and `service.py` intact and failing `test_single_lookup_budget_per_request`."
+  },
+  "merge_output": "Fast-forwarding to: branch_a\nTrying simple merge with branch_b\nMerge made by the 'octopus' strategy.\n app/gateway.py | 3 ---\n 1 file changed, 3 deletions(-)",
+  "public_test_output": ".....                                                                    [100%]\n5 passed in 0.01s",
+  "invariant_test_output": "...                                                                      [100%]\n3 passed in 0.01s",
+  "token_usage": {
+    "prompt_tokens": 43083,
+    "completion_tokens": 6313,
+    "total_tokens": 49396,
+    "call_count": 6,
+    "calls": [
+      {
+        "role": "coordinator",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7110,
+        "completion_tokens": 717,
+        "total_tokens": 7827,
+        "latency_ms": 9764.24,
+        "trial_uid": "s1_redundant_guard_refactoring-t1-2f3f345d",
+        "branch_name": ""
+      },
+      {
+        "role": "worker_a",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7211,
+        "completion_tokens": 1166,
+        "total_tokens": 8377,
+        "latency_ms": 11145.09,
+        "trial_uid": "s1_redundant_guard_refactoring-t1-2f3f345d",
+        "branch_name": "branch_a"
+      },
+      {
+        "role": "worker_a",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7246,
+        "completion_tokens": 1142,
+        "total_tokens": 8388,
+        "latency_ms": 11712.25,
+        "trial_uid": "s1_redundant_guard_refactoring-t1-2f3f345d",
+        "branch_name": "branch_a"
+      },
+      {
+        "role": "worker_b",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7282,
+        "completion_tokens": 1717,
+        "total_tokens": 8999,
+        "latency_ms": 13683.75,
+        "trial_uid": "s1_redundant_guard_refactoring-t1-2f3f345d",
+        "branch_name": "branch_b"
+      },
+      {
+        "role": "diff_reviewer",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7210,
+        "completion_tokens": 1499,
+        "total_tokens": 8709,
+        "latency_ms": 16824.59,
+        "trial_uid": "s1_redundant_guard_refactoring-t1-2f3f345d",
+        "branch_name": "branch_a"
+      },
+      {
+        "role": "diff_reviewer",
+        "model": "gemini-3.8-flash",
+        "prompt_tokens": 7024,
+        "completion_tokens": 72,
+        "total_tokens": 7096,
+        "latency_ms": 3686.24,
+        "trial_uid": "s1_redundant_guard_refactoring-t1-2f3f345d",
+        "branch_name": "branch_b"
+      }
+    ]
+  }
+}
